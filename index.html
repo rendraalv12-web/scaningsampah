@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EcoScan AI - Cerdas Pilah Sampah</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Font Awesome untuk Ikon -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <!-- TensorFlow.js & KNN Classifier (Untuk Modul Training) -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.20.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/knn-classifier@1.2.2/dist/knn-classifier.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.0/dist/mobilenet.min.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        brand: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            500: '#22c55e',
+                            600: '#16a34a',
+                            700: '#15803d',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #f8fafc; }
+        .glass-panel { background: rgba(255, 255, 255, 0.85); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.4); }
+        .tab-active { border-bottom: 3px solid #16a34a; color: #16a34a; font-weight: 600; }
+        .tab-inactive { color: #64748b; font-weight: 400; }
+        
+        /* Video wrapper agar responsive dan mengisi ruang */
+        .video-container { position: relative; width: 100%; max-width: 640px; margin: 0 auto; border-radius: 1rem; overflow: hidden; background: #000; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1); }
+        video { width: 100%; height: auto; display: block; object-fit: cover; }
+        .scan-line {
+            position: absolute; width: 100%; height: 4px; background: rgba(34, 197, 94, 0.8);
+            box-shadow: 0 0 15px rgba(34, 197, 94, 1); top: 0; left: 0; z-index: 10;
+            animation: scan 2.5s infinite linear; display: none;
+        }
+        @keyframes scan { 0% { top: 0%; opacity: 0; } 10% { opacity: 1; } 90% { opacity: 1; } 100% { top: 100%; opacity: 0; } }
+        
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        
+        .loader { border: 4px solid #f3f3f3; border-top: 4px solid #16a34a; border-radius: 50%; width: 30px; height: 30px; animation: spin 1s linear infinite; display: inline-block; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="text-slate-800 antialiased h-screen flex flex-col">
+
+    <!-- Header Navbar -->
+    <nav class="bg-white shadow-sm border-b border-slate-200 sticky top-0 z-50">
+        <div class="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+                <div class="bg-brand-500 text-white p-2 rounded-lg"><i class="fa-solid fa-leaf text-xl"></i></div>
+                <h1 class="text-xl font-bold text-slate-800 tracking-tight">EcoScan <span class="text-brand-600">AI</span></h1>
+            </div>
+            <div class="flex gap-4">
+                <div class="flex items-center gap-1 text-sm bg-brand-50 px-3 py-1.5 rounded-full border border-brand-100">
+                    <i class="fa-solid fa-star text-yellow-500"></i>
+                    <span class="font-semibold text-brand-700" id="userScore">0 Poin</span>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content Area -->
+    <main class="flex-grow flex flex-col md:flex-row overflow-hidden max-w-7xl mx-auto w-full">
+        
+        <!-- Left Column: Camera / Interaction Area -->
+        <div class="w-full md:w-3/5 p-4 flex flex-col h-full overflow-y-auto">
+            
+            <!-- Tabs -->
+            <div class="flex border-b border-slate-200 mb-6 bg-white rounded-t-xl sticky top-0 z-20">
+                <button onclick="switchTab('scan')" id="tab-scan" class="flex-1 py-4 text-center tab-active hover:bg-slate-50 transition">
+                    <i class="fa-solid fa-camera-retro mr-2"></i> Pindai AI (Gemini)
+                </button>
+                <button onclick="switchTab('train')" id="tab-train" class="flex-1 py-4 text-center tab-inactive hover:bg-slate-50 transition">
+                    <i class="fa-solid fa-brain mr-2"></i> Studio Pelatihan Lokal
+                </button>
+            </div>
+
+            <!-- TAB 1: AI SCANNER (GEMINI) -->
+            <div id="view-scan" class="flex flex-col flex-grow">
+                <div class="text-center mb-4">
+                    <h2 class="text-2xl font-bold text-slate-800">Deteksi Sampah Instan</h2>
+                    <p class="text-slate-500 text-sm mt-1">Arahkan kamera ke sampah, AI akan mengklasifikasikan jenisnya.</p>
+                </div>
+
+                <!-- Camera Container -->
+                <div class="video-container group relative">
+                    <video id="webcamScan" autoplay playsinline></video>
+                    <div class="scan-line" id="scanLineAnim"></div>
+                    <!-- Overlays -->
+                    <div class="absolute inset-0 border-2 border-dashed border-white/30 rounded-xl m-4 pointer-events-none group-hover:border-white/60 transition"></div>
+                    <button onclick="switchCamera()" class="absolute top-4 right-4 bg-black/50 hover:bg-black/80 text-white p-2.5 rounded-full backdrop-blur-md transition shadow-lg">
+                        <i class="fa-solid fa-camera-rotate"></i>
+                    </button>
+                </div>
+                
+                <canvas id="captureCanvasScan" class="hidden"></canvas>
+
+                <!-- Controls -->
+                <div class="flex justify-center mt-6 gap-4">
+                    <label class="bg-white border-2 border-brand-500 text-brand-600 hover:bg-brand-50 font-semibold py-3 px-6 rounded-full cursor-pointer transition shadow-sm flex items-center gap-2">
+                        <i class="fa-solid fa-image"></i> Unggah Foto
+                        <input type="file" id="fileUpload" accept="image/*" class="hidden" onchange="handleFileUpload(event)">
+                    </label>
+                    
+                    <button onclick="captureAndAnalyze()" id="btnAnalyze" class="bg-brand-600 hover:bg-brand-700 text-white font-bold py-3 px-8 rounded-full shadow-lg transition transform hover:scale-105 flex items-center gap-2">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Analisis AI
+                    </button>
+                </div>
+                
+                <!-- Loading State -->
+                <div id="loadingIndicator" class="hidden mt-6 flex-col items-center justify-center p-6 bg-white rounded-xl shadow-sm border border-slate-100">
+                    <div class="loader mb-3"></div>
+                    <p class="text-brand-600 font-medium">AI sedang menganalisis gambar...</p>
+                </div>
+            </div>
+
+            <!-- TAB 2: LOCAL TRAINING STUDIO -->
+            <div id="view-train" class="hidden flex-col flex-grow">
+                <div class="text-center mb-4">
+                    <h2 class="text-2xl font-bold text-slate-800">Studio Pelatihan AI Mandiri</h2>
+                    <p class="text-slate-500 text-sm mt-1">Ajari browser Anda mengenali sampah menggunakan Transfer Learning langsung di sini.</p>
+                </div>
+
+                <div class="video-container relative mb-4">
+                    <video id="webcamTrain" autoplay playsinline></video>
+                    <!-- Prediction Overlay -->
+                    <div id="livePredictionOverlay" class="absolute bottom-4 left-0 right-0 mx-auto w-11/12 bg-black/70 backdrop-blur-md rounded-lg p-3 text-center hidden border border-white/20">
+                         <span class="text-white text-sm block mb-1">Deteksi Langsung (Model Lokal):</span>
+                         <span id="livePredictionText" class="text-2xl font-bold text-brand-400 block">Menunggu...</span>
+                         <div class="w-full bg-gray-700 rounded-full h-2 mt-2">
+                            <div id="livePredictionConf" class="bg-brand-500 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                         </div>
+                    </div>
+                </div>
+
+                <!-- Training Controls -->
+                <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                    <div id="modelStatus" class="flex items-center gap-2 mb-4 text-sm bg-blue-50 text-blue-700 p-3 rounded-lg border border-blue-100">
+                        <i class="fa-solid fa-circle-notch fa-spin"></i> Memuat AI Dasar (MobileNet)... Mohon tunggu.
+                    </div>
+                    
+                    <h3 class="font-semibold text-slate-700 mb-3 border-b pb-2">1. Kumpulkan Data (Minimal 10 gambar per kelas)</h3>
+                    
+                    <div class="grid grid-cols-2 gap-4 mb-4">
+                        <!-- Class 1: Organic -->
+                        <div class="bg-green-50 border border-green-200 rounded-xl p-4 flex flex-col items-center">
+                            <div class="text-green-800 font-bold mb-1"><i class="fa-solid fa-apple-whole"></i> Organik</div>
+                            <div class="text-xs text-green-600 mb-3 text-center">Sisa makanan, daun, dll.</div>
+                            <button onclick="addExample('Organik')" id="btnTrainOrg" disabled class="w-full bg-green-600 hover:bg-green-700 text-white py-2 rounded-lg text-sm font-medium transition flex items-center justify-center gap-2 disabled:opacity-50">
+                                <i class="fa-solid fa-camera"></i> Ambil Sampel
+                            </button>
+                            <span id="count-Organik" class="mt-2 text-sm font-bold text-green-700 bg-green-200 px-3 py-1 rounded-full">0 sampel</span>
+                        </div>
+                        
+                        <!-- Class 2: Inorganic -->
+                        <div class="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-col items-center">
+                            <div class="text-blue-800 font-bold mb-1"><i class="fa-solid fa-bottle-water"></i> Anorganik</div>
+                            <div class="text-xs text-blue-600 mb-3 text-center">Plastik, kaleng, kaca, dll.</div>
+                            <button onclick="addExample('Anorganik')" id="btnTrainAnorg" disabled class="w-full bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-lg text-sm font-medium transition flex items-center justify-center gap-2 disabled:opacity-50">
+                                <i class="fa-solid fa-camera"></i> Ambil Sampel
+                            </button>
+                            <span id="count-Anorganik" class="mt-2 text-sm font-bold text-blue-700 bg-blue-200 px-3 py-1 rounded-full">0 sampel</span>
+                        </div>
+                    </div>
+
+                    <h3 class="font-semibold text-slate-700 mb-3 border-b pb-2">2. Pengujian Langsung</h3>
+                    <div class="flex gap-2">
+                        <button onclick="toggleLivePrediction()" id="btnLivePred" disabled class="flex-1 bg-slate-800 hover:bg-slate-900 text-white py-3 rounded-lg font-medium transition disabled:opacity-50 flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-play"></i> Mulai Klasifikasi Langsung
+                        </button>
+                        <button onclick="clearModel()" id="btnClear" disabled class="bg-red-100 hover:bg-red-200 text-red-600 px-4 rounded-lg font-medium transition disabled:opacity-50 tooltip" title="Hapus model dan ulangi">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+            
+        </div>
+
+        <!-- Right Column: Results Dashboard -->
+        <div class="w-full md:w-2/5 border-l border-slate-200 bg-white h-full flex flex-col shadow-[-5px_0_15px_-5px_rgba(0,0,0,0.05)] z-30">
+            
+            <div class="p-6 overflow-y-auto flex-grow" id="resultsArea">
+                <h3 class="text-lg font-bold text-slate-800 border-b border-slate-100 pb-3 mb-4 flex items-center gap-2">
+                    <i class="fa-solid fa-clipboard-list text-brand-600"></i> Hasil Analisis AI
+                </h3>
+                
+                <!-- Initial Empty State -->
+                <div id="emptyResultState" class="flex flex-col items-center justify-center text-center p-8 text-slate-400 mt-10">
+                    <div class="bg-slate-50 rounded-full p-6 mb-4 border border-slate-100">
+                        <i class="fa-solid fa-microscope text-4xl text-slate-300"></i>
+                    </div>
+                    <p class="font-medium text-slate-500">Belum ada data pindaian.</p>
+                    <p class="text-sm mt-1">Pindai atau unggah foto sampah untuk melihat detailnya di sini.</p>
+                </div>
+
+                <!-- Result Card (Hidden by default) -->
+                <div id="resultCard" class="hidden">
+                    <!-- Image Preview -->
+                    <div class="w-full h-48 bg-slate-100 rounded-xl mb-5 overflow-hidden border border-slate-200 relative group">
+                        <img id="scannedImagePreview" src="" alt="Scanned Item" class="w-full h-full object-cover">
+                        <div class="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition backdrop-blur-sm">
+                            <button onclick="speakResult()" class="bg-white text-slate-800 rounded-full w-12 h-12 flex items-center justify-center shadow-lg hover:scale-110 transition">
+                                <i class="fa-solid fa-volume-high"></i>
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <!-- Classification Badge -->
+                    <div class="flex justify-between items-end mb-2">
+                        <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Kategori Dominan</div>
+                        <div id="pointsAwarded" class="text-sm font-bold text-green-500 animate-bounce hidden">+10 Poin!</div>
+                    </div>
+                    <div id="resultType" class="text-2xl font-black rounded-lg py-2 mb-6 border-l-4 pl-3 uppercase tracking-wide">
+                        --
+                    </div>
+                    
+                    <!-- Detail Stats grid -->
+                    <div class="grid grid-cols-2 gap-3 mb-6">
+                        <div class="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                            <div class="text-xs text-slate-500 mb-1"><i class="fa-solid fa-tag"></i> Objek Terdeteksi</div>
+                            <div id="resultObject" class="font-semibold text-slate-800 capitalize">-</div>
+                        </div>
+                        <div class="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                            <div class="text-xs text-slate-500 mb-1"><i class="fa-solid fa-hourglass-half"></i> Est. Waktu Urai</div>
+                            <div id="resultDecomp" class="font-semibold text-slate-800">-</div>
+                        </div>
+                    </div>
+
+                    <!-- Action/Recommendation -->
+                    <h4 class="text-sm font-bold text-slate-700 mb-2 uppercase tracking-wide"><i class="fa-solid fa-recycle text-brand-500"></i> Cara Penanganan Terbaik</h4>
+                    <div id="resultAction" class="bg-blue-50 border border-blue-100 text-blue-800 text-sm p-4 rounded-xl leading-relaxed mb-6">
+                        -
+                    </div>
+                    
+                    <!-- Raw Details Toggle (Optional) -->
+                    <details class="text-sm border border-slate-200 rounded-lg group">
+                        <summary class="p-3 font-semibold text-slate-600 cursor-pointer hover:bg-slate-50 rounded-lg">Baca Detail Lengkap AI</summary>
+                        <div id="resultRawText" class="p-4 border-t border-slate-200 bg-slate-50 text-slate-600 whitespace-pre-wrap font-mono text-xs overflow-x-auto"></div>
+                    </details>
+                </div>
+            </div>
+
+            <!-- History Section Footer -->
+            <div class="bg-slate-50 p-4 border-t border-slate-200 shrink-0">
+                 <h4 class="text-sm font-bold text-slate-600 mb-3"><i class="fa-solid fa-clock-rotate-left"></i> Riwayat Pindaian Sesi Ini</h4>
+                 <div id="historyList" class="flex gap-2 overflow-x-auto pb-2 items-center">
+                    <span class="text-xs text-slate-400 italic">Belum ada riwayat.</span>
+                 </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // === GLOBAL STATE & VARIABLES ===
+        let currentTab = 'scan'; // 'scan' or 'train'
+        let streamScan = null;
+        let streamTrain = null;
+        let useFrontCamera = false;
+        
+        // State Gemni AI
+        let isAnalyzing = false;
+        let userScore = parseInt(localStorage.getItem('ecoScore')) || 0;
+        let scanHistory = [];
+        let lastResultTextForSpeech = "";
+        
+        // State Local AI Training
+        let classifier;
+        let mobilenetModule;
+        let trainingCounts = { 'Organik': 0, 'Anorganik': 0 };
+        let isPredictingLive = false;
+        let livePredictFrameId;
+
+        // Elements Setup
+        const videoScan = document.getElementById('webcamScan');
+        const videoTrain = document.getElementById('webcamTrain');
+        const canvasScan = document.getElementById('captureCanvasScan');
+        const uiScore = document.getElementById('userScore');
+        
+        // Initialize App
+        window.onload = async () => {
+            updateScoreUI();
+            startCamera(videoScan);
+            
+            // Asynchronously load TensorFlow models for Tab 2
+            loadLocalAIModels();
+        };
+
+        // === UI & NAVIGATION LOGIC ===
+        function switchTab(tabId) {
+            currentTab = tabId;
+            const btnScan = document.getElementById('tab-scan');
+            const btnTrain = document.getElementById('tab-train');
+            const viewScan = document.getElementById('view-scan');
+            const viewTrain = document.getElementById('view-train');
+
+            // Stop streams temporarily to save resources
+            stopAllStreams();
+
+            if (tabId === 'scan') {
+                btnScan.className = "flex-1 py-4 text-center tab-active hover:bg-slate-50 transition";
+                btnTrain.className = "flex-1 py-4 text-center tab-inactive hover:bg-slate-50 transition";
+                viewScan.classList.remove('hidden');
+                viewScan.classList.add('flex');
+                viewTrain.classList.add('hidden');
+                viewTrain.classList.remove('flex');
+                
+                // Hentikan prediksi live jika sedang jalan
+                if(isPredictingLive) toggleLivePrediction(); 
+                
+                startCamera(videoScan);
+            } else {
+                btnTrain.className = "flex-1 py-4 text-center tab-active hover:bg-slate-50 transition";
+                btnScan.className = "flex-1 py-4 text-center tab-inactive hover:bg-slate-50 transition";
+                viewTrain.classList.remove('hidden');
+                viewTrain.classList.add('flex');
+                viewScan.classList.add('hidden');
+                viewScan.classList.remove('flex');
+                
+                startCamera(videoTrain);
+            }
+        }
+
+        // === CAMERA LOGIC ===
+        async function startCamera(videoElement) {
+            const constraints = {
+                video: { facingMode: useFrontCamera ? "user" : "environment" }
+            };
+            try {
+                const mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+                videoElement.srcObject = mediaStream;
+                if(currentTab === 'scan') streamScan = mediaStream;
+                if(currentTab === 'train') streamTrain = mediaStream;
+            } catch (err) {
+                console.error("Camera access error:", err);
+                // Fallback attempt without facingMode restriction
+                try{
+                     const fallbackStream = await navigator.mediaDevices.getUserMedia({video:true});
+                     videoElement.srcObject = fallbackStream;
+                     if(currentTab === 'scan') streamScan = fallbackStream;
+                     if(currentTab === 'train') streamTrain = fallbackStream;
+                }catch(e){
+                     alert("Tidak dapat mengakses kamera. Pastikan browser memiliki izin.");
+                }
+            }
+        }
+
+        function stopAllStreams() {
+            if (streamScan) { streamScan.getTracks().forEach(track => track.stop()); streamScan = null; }
+            if (streamTrain) { streamTrain.getTracks().forEach(track => track.stop()); streamTrain = null; }
+        }
+
+        function switchCamera() {
+            useFrontCamera = !useFrontCamera;
+            stopAllStreams();
+            const activeVideo = currentTab === 'scan' ? videoScan : videoTrain;
+            startCamera(activeVideo);
+        }
+
+        // === TAB 1: GEMINI AI SCANNER LOGIC ===
+        
+        async function captureAndAnalyze() {
+            if (isAnalyzing) return;
+            
+            // Capture image from video
+            canvasScan.width = videoScan.videoWidth;
+            canvasScan.height = videoScan.videoHeight;
+            const ctx = canvasScan.getContext('2d');
+            ctx.drawImage(videoScan, 0, 0, canvasScan.width, canvasScan.height);
+            
+            // Convert to base64
+            const base64Image = canvasScan.toDataURL('image/jpeg', 0.8).split(',')[1];
+            
+            // UI Feedback
+            const scanLine = document.getElementById('scanLineAnim');
+            scanLine.style.display = 'block';
+            
+            await processWithGemini(base64Image);
+            
+            scanLine.style.display = 'none';
+        }
+
+        function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const base64Image = e.target.result.split(',')[1];
+                
+                // Show in canvas for history thumbnail later
+                const img = new Image();
+                img.onload = () => {
+                    canvasScan.width = img.width;
+                    canvasScan.height = img.height;
+                    const ctx = canvasScan.getContext('2d');
+                    ctx.drawImage(img, 0, 0);
+                }
+                img.src = e.target.result;
+
+                await processWithGemini(base64Image);
+            };
+            reader.readAsDataURL(file);
+        }
+
+        async function processWithGemini(base64Data) {
+            setLoadingState(true);
+            
+            const systemPrompt = `Kamu adalah ahli lingkungan dan sistem pemilah sampah otomatis.
+Tugasmu: Analisis gambar yang diberikan, kenali objek utama yang merupakan sampah/barang, lalu kelompokkan.
+Keluarkan output HANYA dalam format JSON valid (tanpa markdown blok, tanpa backtick) dengan struktur berikut:
+{
+  "object_name": "Nama spesifik objek (misal: Botol Plastik Aqua, Kulit Pisang)",
+  "category": "Pilih salah satu SAJA: 'Organik', 'Anorganik', atau 'B3'",
+  "decomposition_time": "Estimasi waktu hancur di alam (misal: 450 tahun, 2-4 minggu)",
+  "action_plan": "1-2 kalimat instruksi cara membuang atau mendaur ulang yang tepat"
+}`;
+            
+            const payload = {
+                contents: [{
+                    role: "user",
+                    parts: [
+                        { text: systemPrompt },
+                        { inlineData: { mimeType: "image/jpeg", data: base64Data } }
+                    ]
+                }],
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    temperature: 0.1
+                }
+            };
+
+            try {
+                // Using Gemini 3.1 Flash Preview as instructed in capabilities for fast vision
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-preview:generateContent?key=`;
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                
+                const result = await response.json();
+                
+                if (result.candidates && result.candidates[0].content) {
+                    const jsonText = result.candidates[0].content.parts[0].text;
+                    let parsedResult;
+                    try {
+                         parsedResult = JSON.parse(jsonText);
+                    } catch(e) {
+                         // Fallback if model wrapped in markdown
+                         const cleanText = jsonText.replace(/```json/g, '').replace(/```/g, '').trim();
+                         parsedResult = JSON.parse(cleanText);
+                    }
+                    
+                    displayResult(parsedResult, base64Data, jsonText);
+                } else {
+                    throw new Error("Respon AI tidak sesuai format.");
+                }
+            } catch (error) {
+                console.error("Gemini API Error:", error);
+                alert("Maaf, terjadi kesalahan saat menganalisis gambar. Coba lagi.");
+            } finally {
+                setLoadingState(false);
+            }
+        }
+
+        function setLoadingState(isLoading) {
+            isAnalyzing = isLoading;
+            document.getElementById('loadingIndicator').classList.toggle('hidden', !isLoading);
+            document.getElementById('btnAnalyze').disabled = isLoading;
+            document.getElementById('btnAnalyze').classList.toggle('opacity-50', isLoading);
+            if(isLoading) {
+                document.getElementById('btnAnalyze').innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Memproses...';
+            } else {
+                document.getElementById('btnAnalyze').innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> Analisis AI';
+            }
+        }
+
+        function displayResult(data, base64Image, rawJson) {
+            // Hide empty state, show result card
+            document.getElementById('emptyResultState').classList.add('hidden');
+            document.getElementById('resultCard').classList.remove('hidden');
+            
+            // Set Image
+            const imgUrl = `data:image/jpeg;base64,${base64Image}`;
+            document.getElementById('scannedImagePreview').src = imgUrl;
+            
+            // Populate Data
+            const catElem = document.getElementById('resultType');
+            const cat = (data.category || '').toUpperCase();
+            catElem.innerText = cat;
+            
+            // Styling based on category
+            catElem.className = 'text-2xl font-black rounded-lg py-2 mb-6 border-l-4 pl-3 uppercase tracking-wide';
+            let catColor = "text-slate-600 border-slate-400 bg-slate-50";
+            if (cat.includes('ORGANIK')) {
+                catColor = "text-green-700 border-green-500 bg-green-50";
+            } else if (cat.includes('ANORGANIK')) {
+                catColor = "text-blue-700 border-blue-500 bg-blue-50";
+            } else if (cat.includes('B3')) {
+                catColor = "text-red-700 border-red-500 bg-red-50";
+            }
+            catElem.classList.add(...catColor.split(' '));
+
+            document.getElementById('resultObject').innerText = data.object_name || "Tidak dikenali";
+            document.getElementById('resultDecomp').innerText = data.decomposition_time || "-";
+            document.getElementById('resultAction').innerText = data.action_plan || "Buang pada tempatnya.";
+            document.getElementById('resultRawText').innerText = JSON.stringify(data, null, 2);
+
+            // Prepare Speech Text
+            lastResultTextForSpeech = `Objek terdeteksi adalah ${data.object_name}. Ini termasuk kategori sampah ${data.category}. Waktu urai diperkirakan ${data.decomposition_time}. Saran penanganan: ${data.action_plan}.`;
+
+            // Gamification: Add Points
+            addPoints(10);
+            
+            // Add to History Sidebar
+            addToHistory(imgUrl, cat);
+            
+            // Optional auto-speak
+            // speakResult(); 
+        }
+
+        function addPoints(points) {
+            userScore += points;
+            localStorage.setItem('ecoScore', userScore);
+            updateScoreUI();
+            
+            const notif = document.getElementById('pointsAwarded');
+            notif.classList.remove('hidden');
+            setTimeout(() => { notif.classList.add('hidden'); }, 3000);
+        }
+
+        function updateScoreUI() {
+            uiScore.innerText = `${userScore} Poin`;
+        }
+
+        function addToHistory(imgSrc, category) {
+            const histList = document.getElementById('historyList');
+            if (scanHistory.length === 0) histList.innerHTML = ''; // clear empty state msg
+            
+            scanHistory.unshift({img: imgSrc, cat: category});
+            if(scanHistory.length > 5) scanHistory.pop(); // keep last 5
+            
+            let colorBorder = 'border-slate-300';
+            if (category.includes('ORGANIK')) colorBorder = 'border-green-500';
+            if (category.includes('ANORGANIK')) colorBorder = 'border-blue-500';
+            if (category.includes('B3')) colorBorder = 'border-red-500';
+
+            const itemHTML = `
+                <div class="shrink-0 relative group">
+                    <img src="${imgSrc}" class="w-14 h-14 rounded-lg object-cover border-2 ${colorBorder} shadow-sm">
+                    <div class="absolute -top-1 -right-1 w-4 h-4 rounded-full ${colorBorder.replace('border-','bg-')} border border-white"></div>
+                </div>
+            `;
+            histList.insertAdjacentHTML('afterbegin', itemHTML);
+        }
+
+        function speakResult() {
+            if(!lastResultTextForSpeech) return;
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.cancel(); // stop current
+                const utterance = new SpeechSynthesisUtterance(lastResultTextForSpeech);
+                utterance.lang = 'id-ID';
+                utterance.rate = 1.0;
+                window.speechSynthesis.speak(utterance);
+            } else {
+                alert("Browser Anda tidak mendukung fitur suara.");
+            }
+        }
+
+        // === TAB 2: LOCAL AI TRAINING STUDIO LOGIC ===
+        
+        async function loadLocalAIModels() {
+            try {
+                // Load KNN Classifier
+                classifier = knnClassifier.create();
+                
+                // Load MobileNet (base model for transfer learning)
+                mobilenetModule = await mobilenet.load({version: 2, alpha: 1.0});
+                
+                // Update UI Status
+                const statusDiv = document.getElementById('modelStatus');
+                statusDiv.className = "flex items-center gap-2 mb-4 text-sm bg-green-50 text-green-700 p-3 rounded-lg border border-green-100";
+                statusDiv.innerHTML = '<i class="fa-solid fa-check-circle"></i> AI Dasar (MobileNet) Siap! Mulai kumpulkan sampel foto.';
+                
+                // Enable buttons
+                document.getElementById('btnTrainOrg').disabled = false;
+                document.getElementById('btnTrainAnorg').disabled = false;
+                document.getElementById('btnClear').disabled = false;
+
+            } catch(e) {
+                console.error("TF.js Model Load Error", e);
+                const statusDiv = document.getElementById('modelStatus');
+                statusDiv.className = "flex items-center gap-2 mb-4 text-sm bg-red-50 text-red-700 p-3 rounded-lg border border-red-100";
+                statusDiv.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Gagal memuat library AI. Pastikan koneksi internet stabil.';
+            }
+        }
+
+        function addExample(className) {
+            if(!mobilenetModule || !classifier) return;
+            
+            // Ambil frame dari video training
+            const tfImg = tf.browser.fromPixels(videoTrain);
+            
+            // Dapatkan fitur (embeddings) dari MobileNet
+            const logits = mobilenetModule.infer(tfImg, true);
+            
+            // Tambahkan ke KNN Classifier dengan label kelas
+            classifier.addExample(logits, className);
+            
+            // Update hitungan UI
+            trainingCounts[className]++;
+            document.getElementById(`count-${className}`).innerText = `${trainingCounts[className]} sampel`;
+            
+            // Animasi tombol flash
+            const btn = className === 'Organik' ? document.getElementById('btnTrainOrg') : document.getElementById('btnTrainAnorg');
+            const originalHtml = btn.innerHTML;
+            btn.innerHTML = '<i class="fa-solid fa-camera-retro"></i> Tersimpan!';
+            btn.classList.add('scale-95');
+            setTimeout(() => {
+                btn.innerHTML = originalHtml;
+                btn.classList.remove('scale-95');
+            }, 300);
+            
+            // Enable prediksi jika data cukup
+            if(trainingCounts['Organik'] > 0 || trainingCounts['Anorganik'] > 0) {
+                document.getElementById('btnLivePred').disabled = false;
+            }
+
+            // Dispose tensor untuk menghindari memory leak
+            tfImg.dispose();
+        }
+
+        async function toggleLivePrediction() {
+            isPredictingLive = !isPredictingLive;
+            const btn = document.getElementById('btnLivePred');
+            const overlay = document.getElementById('livePredictionOverlay');
+            
+            if (isPredictingLive) {
+                // START
+                btn.className = "flex-1 bg-red-500 hover:bg-red-600 text-white py-3 rounded-lg font-medium transition flex items-center justify-center gap-2";
+                btn.innerHTML = '<i class="fa-solid fa-stop"></i> Hentikan Klasifikasi';
+                overlay.classList.remove('hidden');
+                
+                predictLoop();
+            } else {
+                // STOP
+                btn.className = "flex-1 bg-slate-800 hover:bg-slate-900 text-white py-3 rounded-lg font-medium transition flex items-center justify-center gap-2";
+                btn.innerHTML = '<i class="fa-solid fa-play"></i> Mulai Klasifikasi Langsung';
+                overlay.classList.add('hidden');
+                
+                if (livePredictFrameId) cancelAnimationFrame(livePredictFrameId);
+            }
+        }
+
+        async function predictLoop() {
+            if (!isPredictingLive) return;
+            
+            if (classifier.getNumClasses() > 0) {
+                const tfImg = tf.browser.fromPixels(videoTrain);
+                const logits = mobilenetModule.infer(tfImg, true);
+                
+                try {
+                    // Prediksi dengan KNN
+                    const result = await classifier.predictClass(logits);
+                    
+                    // Update UI Overlay
+                    const label = result.label;
+                    const conf = result.confidences[label] * 100;
+                    
+                    const textEl = document.getElementById('livePredictionText');
+                    textEl.innerText = `${label} (${conf.toFixed(0)}%)`;
+                    
+                    // Ganti warna berdasarkan kelas
+                    if(label === 'Organik') textEl.className = "text-2xl font-bold text-green-400 block";
+                    else if(label === 'Anorganik') textEl.className = "text-2xl font-bold text-blue-400 block";
+                    
+                    // Update progress bar confidence
+                    const confBar = document.getElementById('livePredictionConf');
+                    confBar.style.width = `${conf}%`;
+                    if(label === 'Organik') confBar.className = "bg-green-500 h-2 rounded-full transition-all duration-300";
+                    else if(label === 'Anorganik') confBar.className = "bg-blue-500 h-2 rounded-full transition-all duration-300";
+                    
+                } catch(e) {
+                    console.error("Predict Error", e);
+                }
+                
+                tfImg.dispose();
+            }
+            
+            // Loop frame berikutnya
+            livePredictFrameId = requestAnimationFrame(predictLoop);
+        }
+
+        function clearModel() {
+            if(confirm("Anda yakin ingin menghapus semua data pelatihan saat ini?")) {
+                if(isPredictingLive) toggleLivePrediction();
+                
+                classifier.clearAllClasses();
+                
+                trainingCounts = { 'Organik': 0, 'Anorganik': 0 };
+                document.getElementById(`count-Organik`).innerText = `0 sampel`;
+                document.getElementById(`count-Anorganik`).innerText = `0 sampel`;
+                
+                document.getElementById('btnLivePred').disabled = true;
+                
+                alert("Model telah di-reset.");
+            }
+        }
+    </script>
+</body>
+</html>
